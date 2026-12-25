@@ -4,6 +4,10 @@
 Extract the local mt8991 CCU0 firmware binary (n1x_ccu.bin) from the factory
 OS partition or an nvCCU.img container on NVIDIA N1X laptops.
 
+Intended strictly for local hardware interoperability on the user's own
+licensed device (EU Directive 2009/24/EC Art. 5-6). Do not redistribute the
+extracted vendor firmware binary.
+
 Usage:
     sudo ./scripts/extract-firmware.py --auto
     sudo ./scripts/extract-firmware.py /path/to/os-mount-or-nvCCU.img

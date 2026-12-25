@@ -1,6 +1,8 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * NVIDIA N1X / MediaTek mt8991 ISP8 V4L2 Camera Driver (OmniVision OV08X40)
+ *
+ * Copyright (C) 2026 Peter Favrholdt <linux@how.dk>
  */
 
 #include <linux/module.h>
@@ -18381,5 +18383,5 @@ module_init(n1x_cam_init);
 module_exit(n1x_cam_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("Antigravity");
+MODULE_AUTHOR("Peter Favrholdt <linux@how.dk>");
 MODULE_DESCRIPTION("Lenovo Yoga Pro 9 15N1X11 (N1X ISP8 + OV08X40) V4L2 Camera Driver");

@@ -1,3 +1,11 @@
+n1x-camera-dkms (1.1.0-3) unstable; urgency=medium
+
+  * Set canonical MODULE_AUTHOR and explicit GPL-2.0-only copyright header in
+    n1x_cam.c, and clarify local-interoperability non-redistribution notice in
+    the local firmware extractor and README.
+
+ -- Peter Favrholdt <linux@how.dk>  Fri, 25 Dec 2026 20:24:00 +0100
+
 n1x-camera-dkms (1.1.0-2) unstable; urgency=medium
 
   * Power down all Pass-1 ISP, SENINF, MCLK0, and CCU0 clocks and power domains
