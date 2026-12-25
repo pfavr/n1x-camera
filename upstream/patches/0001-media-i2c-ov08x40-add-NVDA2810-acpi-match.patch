@@ -1,0 +1,29 @@
+From: N1X Linux Camera Bringup
+Subject: [PATCH 1/2] media: i2c: ov08x40: Add ACPI match for NVIDIA N1X (NVDA2810)
+
+The Lenovo Yoga Pro 9 15N1X11 (NVIDIA N1X SoC) exposes its front-facing
+OmniVision OV08X40 MIPI CSI-2 sensor via ACPI HID "NVDA2810" on I2C0
+(0x10) with "campower" (GPIO 0x22) and "reset" (GPIO 0x27).
+
+Add "NVDA2810" to ov08x40_acpi_ids so the upstream ov08x40 driver binds
+automatically on N1X ACPI platforms.
+
+Signed-off-by: Your Name <you@example.com>
+---
+ drivers/media/i2c/ov08x40.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/media/i2c/ov08x40.c b/drivers/media/i2c/ov08x40.c
+index 000000000000..111111111111 100644
+--- a/drivers/media/i2c/ov08x40.c
++++ b/drivers/media/i2c/ov08x40.c
+@@ -2285,6 +2285,7 @@ static const struct dev_pm_ops ov08x40_pm_ops = {
+ #ifdef CONFIG_ACPI
+ static const struct acpi_device_id ov08x40_acpi_ids[] = {
+ 	{ "OVTI08F4" },
++	{ "NVDA2810" },
+ 	{ /* sentinel */ }
+ };
+ MODULE_DEVICE_TABLE(acpi, ov08x40_acpi_ids);
+--
+2.47.0

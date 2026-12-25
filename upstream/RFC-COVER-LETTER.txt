@@ -1,0 +1,21 @@
+Subject: [RFC PATCH 0/3] media: Add NVIDIA N1X / MediaTek mt8991 ISP8 camera support
+To: linux-media@vger.kernel.org
+Cc: linux-mediatek@lists.infradead.org, tegra@lists.linux.dev, linux-arm-kernel@lists.infradead.org
+
+Hi everyone,
+
+This RFC series introduces initial Linux camera support for NVIDIA N1X SoCs
+(MediaTek mt8991 ISP8), tested on a Lenovo Yoga Pro 9 15N1X11 (83SR) with an
+OmniVision OV08X40 MIPI CSI-2 sensor:
+
+  1. Patch 1: media: i2c: ov08x40: Add ACPI match for NVIDIA N1X (NVDA2810)
+  2. Patch 2: platform/arm64: lenovo: Report camera privacy switch via WMIU
+  3. Patch 3: media: platform: nvidia/n1x-isp: Initial mt8991 ISP8 CSI-2, CCU0,
+              CAMSV0, and Pass-1 RAW_A -> RMS_A -> YUV_A driver skeleton
+
+Feedback requested on:
+  1. Placement under drivers/media/platform/mediatek/isp/ vs drivers/media/platform/nvidia/.
+  2. Splitting Mbox0 power-domain and clock control into genpd + clk providers.
+  3. Firmware redistribution path for `nvidia/n1x/ccu.bin` in linux-firmware.
+
+Thanks!

@@ -1,0 +1,16 @@
+Subject: Request to redistribute NVIDIA N1X camera CCU firmware (nvidia/n1x/ccu.bin) in linux-firmware
+To: linux-firmware@kernel.org
+Cc: tegra@lists.linux.dev, linux-mediatek@lists.infradead.org, linux-media@vger.kernel.org
+
+Hello NVIDIA, MediaTek, and linux-firmware maintainers,
+
+We have a working Linux V4L2 camera driver for NVIDIA N1X laptops (tested on
+Lenovo Yoga Pro 9 15N1X11 / 83SR) using the integrated MediaTek mt8991 ISP8
+subsystem and OmniVision OV08X40 sensor.
+
+Booting CCU0 (ACPI NVDA2808) via ROT0 (ACPI NVDA8600) requires the signed
+`mt8991` CCU firmware binary (~86 KB) from the factory `nvCCU.img` container.
+Could NVIDIA / MediaTek publish this binary to linux-firmware under
+`nvidia/n1x/ccu.bin` with a redistributable WHENCE entry?
+
+Thank you!

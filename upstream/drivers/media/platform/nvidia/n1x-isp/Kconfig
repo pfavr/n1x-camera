@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config VIDEO_NVIDIA_N1X_ISP
+	tristate "NVIDIA N1X / MediaTek ISP8 Camera Capture & ISP Driver"
+	depends on VIDEO_DEV && MEDIA_CONTROLLER && ACPI
+	select VIDEOBUF2_DMA_CONTIG
+	help
+	  Support for the MediaTek ISP8 (mt8991) camera subsystem integrated
+	  on NVIDIA N1X SoCs (SENINF CSI-2 RX, CCU0, CAMSV0 RAW10 capture,
+	  and Pass-1 hardware ISP pipeline RAW_A -> RMS_A -> YUV_A NV12).

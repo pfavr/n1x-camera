@@ -1,0 +1,34 @@
+#!/bin/sh
+set -e
+
+PKG="n1x-camera"
+VER="1.1.0"
+
+if [ "$1" = "configure" ]; then
+    dkms add -m "$PKG" -v "$VER" 2>/dev/null || true
+    built_any=0
+    for kbuild in /lib/modules/*/build; do
+        [ -d "$kbuild" ] || continue
+        kver="$(basename "$(dirname "$kbuild")")"
+        # Clean up any legacy manual make-install copies before DKMS installs into updates/dkms
+        rm -f "/lib/modules/${kver}/extra/n1x_cam.ko" "/lib/modules/${kver}/updates/n1x_cam.ko"
+        if dkms build -m "$PKG" -v "$VER" -k "$kver" && \
+           dkms install -m "$PKG" -v "$VER" -k "$kver" --force; then
+            built_any=1
+        else
+            echo "WARNING: DKMS build of ${PKG}/${VER} failed for kernel ${kver}." >&2
+        fi
+    done
+    if [ "$built_any" -eq 0 ]; then
+        echo "WARNING: No matching linux-headers found under /lib/modules/*/build yet; DKMS will build automatically when kernel headers are installed." >&2
+    fi
+    if [ ! -f /lib/firmware/n1x_ccu.bin ] && [ ! -f /usr/lib/firmware/n1x_ccu.bin ]; then
+        echo ""
+        echo "NOTE: /lib/firmware/n1x_ccu.bin was not found."
+        echo "Run 'sudo n1x-extract-camera-firmware --auto' to extract local CCU firmware."
+        echo ""
+    fi
+fi
+
+#DEBHELPER#
+exit 0

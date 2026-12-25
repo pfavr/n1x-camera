@@ -1,0 +1,23 @@
+Source: n1x-camera-dkms
+Section: kernel
+Priority: optional
+Maintainer: Peter Favrholdt <linux@how.dk>
+Homepage: https://github.com/pfavr/n1x-camera
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: n1x-camera-dkms
+Architecture: all
+Depends: ${misc:Depends}, dkms, python3
+Description: NVIDIA N1X / MediaTek mt8991 ISP8 camera driver (DKMS)
+ V4L2 Linux kernel driver (n1x_cam) for NVIDIA N1X laptops with the MediaTek
+ mt8991 ISP8 camera subsystem and OmniVision OV08X40 sensor (tested on Lenovo
+ Yoga Pro 9 15N1X11 / 83SR).
+ .
+ Supports Pass-1 + Pass-2 ISP8 hardware acceleration (640x360..3840x2400,
+ 15-60 fps, 1x-4x zoom, zero-copy NV12), hardware-assisted 3A, V4L2 controls,
+ and SW_CAMERA_LENS_COVER privacy switch support.
+ .
+ CCU firmware (/lib/firmware/n1x_ccu.bin) is not included; run
+ 'sudo n1x-extract-camera-firmware --auto' to extract it locally.

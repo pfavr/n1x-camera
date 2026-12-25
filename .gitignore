@@ -1,0 +1,37 @@
+# Kernel module build artifacts
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.cmd
+.*.cmd
+.module-common.o
+modules.order
+Module.symvers
+.tmp_versions/
+
+# Never commit proprietary firmware or Windows binaries
+*.bin
+*.img
+*.sys
+*.inf
+*.cab
+
+# Test captures / editor files
+*.png
+*.jpg
+*.raw
+*~
+*.swp
+
+# Debian package build artifacts
+debian/.debhelper/
+debian/debhelper-build-stamp
+debian/files
+debian/n1x-camera-dkms/
+debian/n1x-camera-dkms.substvars
+*.deb
+*.buildinfo
+*.changes
+

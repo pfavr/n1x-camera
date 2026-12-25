@@ -1,0 +1,24 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_build:
+	# Source-only DKMS package; module is built on target via DKMS
+
+override_dh_auto_install:
+	install -d debian/n1x-camera-dkms/usr/src/n1x-camera-1.1.0
+	install -m 644 \
+		n1x_cam.c \
+		ov08x40_regs.h \
+		n1x_c3d_tables.h \
+		n1x_ltm_tables.h \
+		n1x_p2_tables.h \
+		n1x_rnr_tables.h \
+		Kbuild \
+		Makefile \
+		dkms.conf \
+		debian/n1x-camera-dkms/usr/src/n1x-camera-1.1.0/
+	install -D -m 755 scripts/extract-firmware.py \
+		debian/n1x-camera-dkms/usr/sbin/n1x-extract-camera-firmware
+	install -D -m 644 debian/n1x_cam.conf \
+		debian/n1x-camera-dkms/etc/modules-load.d/n1x_cam.conf

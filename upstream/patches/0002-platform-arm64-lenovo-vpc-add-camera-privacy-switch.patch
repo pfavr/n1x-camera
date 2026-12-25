@@ -1,0 +1,42 @@
+From: N1X Linux Camera Bringup
+Subject: [PATCH 2/2] platform/arm64: lenovo-arm64-vpc: Report camera e-shutter via SW_CAMERA_LENS_COVER
+
+On Lenovo Yoga Pro 9 15N1X11 (IDEA4003), the physical camera privacy
+switch on the side of the chassis triggers EC SCI 0x75 -> \_SB.WMIU
+Notify(0xD0) with _WED(0xD0) returning:
+  - 0x0C: camera shutter OPEN (camera enabled)
+  - 0x0D: camera shutter CLOSED (camera privacy muted)
+
+Handle 0x0C and 0x0D in vpc_wmiu_notify() and report them via a standard
+Linux input switch (SW_CAMERA_LENS_COVER) so desktop OSDs and camera
+stacks (PipeWire / libcamera) react natively.
+
+Signed-off-by: Your Name <you@example.com>
+---
+ drivers/platform/arm64/lenovo-arm64-vpc.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/platform/arm64/lenovo-arm64-vpc.c b/drivers/platform/arm64/lenovo-arm64-vpc.c
+index 000000000000..111111111111 100644
+--- a/drivers/platform/arm64/lenovo-arm64-vpc.c
++++ b/drivers/platform/arm64/lenovo-arm64-vpc.c
+@@ -38,6 +38,8 @@
+ #define VPC_WMIU_NOTIFY_EVENT	0xD0
+ #define VPC_KBD_BL_OFF		0x40
+ #define VPC_KBD_BL_AUTO		0x43
++#define VPC_CAM_SHUTTER_OPEN	0x0C
++#define VPC_CAM_SHUTTER_CLOSED	0x0D
+ 
+ /* Inside vpc_wmiu_notify(): */
+ 	if (val >= VPC_KBD_BL_OFF && val <= VPC_KBD_BL_AUTO) {
+ 		priv->kbd_bl_level = val - VPC_KBD_BL_OFF;
+ 		led_classdev_notify_brightness_hw_changed(&priv->kbd_bl,
+ 							  priv->kbd_bl_level);
++	} else if (val == VPC_CAM_SHUTTER_OPEN || val == VPC_CAM_SHUTTER_CLOSED) {
++		bool closed = (val == VPC_CAM_SHUTTER_CLOSED);
++
++		input_report_switch(priv->input_dev, SW_CAMERA_LENS_COVER, closed);
++		input_sync(priv->input_dev);
+ 	}
+--
+2.47.0
