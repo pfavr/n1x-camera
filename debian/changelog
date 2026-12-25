@@ -1,3 +1,12 @@
+n1x-camera-dkms (1.1.0-2) unstable; urgency=medium
+
+  * Power down all Pass-1 ISP, SENINF, MCLK0, and CCU0 clocks and power domains
+    (PDs 3, 5, 2, 0) symmetrically in n1x_pipeline_stop() whenever streaming
+    stops, saving idle power and keeping SCP clock refcounts balanced across
+    s2idle suspend/resume.
+
+ -- Peter Favrholdt <linux@how.dk>  Fri, 25 Dec 2026 19:58:00 +0100
+
 n1x-camera-dkms (1.1.0-1) unstable; urgency=medium
 
   * Initial release of n1x-camera-dkms for NVIDIA N1X / MediaTek mt8991 ISP8

@@ -9495,18 +9495,26 @@ static int ov_init_sensor(struct n1x_cam_dev *cam)
 
 /* ==================== Full Hardware Pipeline Setup ==================== */
 
+static const u32 n1x_cisp_clks[] = {
+	0x0A00, 0x0A01, 0x0A02, 0x0A03, 0x0A04, 0x0A09, 0x0A1D,
+	0x0A20, 0x0A05, 0x0A06, 0x0A10, 0x0A11, 0x0A12, 0x0A13
+};
+static const u32 n1x_seninf_clks[] = { 0x0A04, 0x0A09, 0x0A0A };
+static const u32 n1x_clv0_clks[] = {
+	0x0A04, 0x0A01, 0x0A0B, 0x0A10, 0x0A11, 0x0A12, 0x0A13, 0x0A17
+};
+static const u32 n1x_mclk0_clk[] = { 0x0813 };
+static const u32 n1x_ccu_clks[] = { 0x1A00, 0x1A01, 0x1A02, 0x1A04, 0x0652 };
+
+static const u32 n1x_csuba_clks[] = {
+	0x0A04, 0x0A05, 0x0A09, 0x0A10, 0x0A11, 0x0A12, 0x0A13
+};
+static const u32 n1x_clra_clks[] = { 0x0E00, 0x0E01, 0x0E02, 0x0E03, 0x0E04 };
+static const u32 n1x_clya_clks[] = { 0x1600, 0x1601, 0x1602 };
+static const u32 n1x_clsa_clks[] = { 0x1200, 0x1201 };
+
 static int n1x_hw_power_and_init(struct n1x_cam_dev *cam)
 {
-	static const u32 cisp_clks[] = {
-		0x0A00, 0x0A01, 0x0A02, 0x0A03, 0x0A04, 0x0A09, 0x0A1D,
-		0x0A20, 0x0A05, 0x0A06, 0x0A10, 0x0A11, 0x0A12, 0x0A13
-	};
-	static const u32 seninf_clks[] = { 0x0A04, 0x0A09, 0x0A0A };
-	static const u32 clv0_clks[] = {
-		0x0A04, 0x0A01, 0x0A0B, 0x0A10, 0x0A11, 0x0A12, 0x0A13, 0x0A17
-	};
-	static const u32 mclk0_clk[] = { 0x0813 };
-	static const u32 ccu_clks[] = { 0x1A00, 0x1A01, 0x1A02, 0x1A04, 0x0652 };
 	struct arm_smccc_res res;
 	int ret;
 
@@ -9523,23 +9531,32 @@ static int n1x_hw_power_and_init(struct n1x_cam_dev *cam)
 
 	/* 1. Power domains & clocks */
 	ret = mbox_pd(cam, 0, true);
-	if (ret) return ret;
+	if (ret)
+		return ret;
 	ret = mbox_pd(cam, 2, true);
-	if (ret) return ret;
+	if (ret)
+		goto err_pd0;
 	ret = mbox_pd(cam, 5, true);
-	if (ret) return ret;
-	ret = mbox_clks(cam, cisp_clks, ARRAY_SIZE(cisp_clks), true, "CISP_CLKS");
-	if (ret) return ret;
-	ret = mbox_clks(cam, seninf_clks, ARRAY_SIZE(seninf_clks), true, "SENINF_CLKS");
-	if (ret) return ret;
-	ret = mbox_clks(cam, clv0_clks, ARRAY_SIZE(clv0_clks), true, "CLV0_CLKS");
-	if (ret) return ret;
-	ret = mbox_clks(cam, mclk0_clk, ARRAY_SIZE(mclk0_clk), true, "MCLK0");
-	if (ret) return ret;
+	if (ret)
+		goto err_pd2;
+	ret = mbox_clks(cam, n1x_cisp_clks, ARRAY_SIZE(n1x_cisp_clks), true, "CISP_CLKS");
+	if (ret)
+		goto err_pd5;
+	ret = mbox_clks(cam, n1x_seninf_clks, ARRAY_SIZE(n1x_seninf_clks), true, "SENINF_CLKS");
+	if (ret)
+		goto err_cisp;
+	ret = mbox_clks(cam, n1x_clv0_clks, ARRAY_SIZE(n1x_clv0_clks), true, "CLV0_CLKS");
+	if (ret)
+		goto err_seninf;
+	ret = mbox_clks(cam, n1x_mclk0_clk, ARRAY_SIZE(n1x_mclk0_clk), true, "MCLK0");
+	if (ret)
+		goto err_clv0;
 	ret = mbox_clk_rate(cam, 6, 312, "CSI0_312MHz");
-	if (ret) return ret;
-	ret = mbox_clks(cam, ccu_clks, ARRAY_SIZE(ccu_clks), true, "CCU_CLKS");
-	if (ret) return ret;
+	if (ret)
+		goto err_mclk0;
+	ret = mbox_clks(cam, n1x_ccu_clks, ARRAY_SIZE(n1x_ccu_clks), true, "CCU_CLKS");
+	if (ret)
+		goto err_mclk0;
 
 	/* 2. Unlock CSI0 PHY/MAC via SMC */
 	arm_smccc_smc(0xC2000515, 2, 0, 0, 0, 0, 0, 0, &res);
@@ -9547,18 +9564,61 @@ static int n1x_hw_power_and_init(struct n1x_cam_dev *cam)
 	/* 3. Boot CCU0 firmware via ROT0 */
 	ret = boot_ccu(cam);
 	if (ret)
-		return ret;
+		goto err_ccu_clks;
 
 	cam->hw_inited = true;
 	return 0;
+
+err_ccu_clks:
+	mbox_clks(cam, n1x_ccu_clks, ARRAY_SIZE(n1x_ccu_clks), false, "CCU_CLKS OFF");
+err_mclk0:
+	mbox_clks(cam, n1x_mclk0_clk, ARRAY_SIZE(n1x_mclk0_clk), false, "MCLK0 OFF");
+err_clv0:
+	mbox_clks(cam, n1x_clv0_clks, ARRAY_SIZE(n1x_clv0_clks), false, "CLV0_CLKS OFF");
+err_seninf:
+	mbox_clks(cam, n1x_seninf_clks, ARRAY_SIZE(n1x_seninf_clks), false, "SENINF_CLKS OFF");
+err_cisp:
+	mbox_clks(cam, n1x_cisp_clks, ARRAY_SIZE(n1x_cisp_clks), false, "CISP_CLKS OFF");
+err_pd5:
+	mbox_pd(cam, 5, false);
+err_pd2:
+	mbox_pd(cam, 2, false);
+err_pd0:
+	mbox_pd(cam, 0, false);
+	return ret;
+}
+
+static void n1x_hw_power_off(struct n1x_cam_dev *cam)
+{
+	if (!cam->hw_inited)
+		return;
+
+	if (cam->mac_csi)
+		writel(0x00000000U, cam->mac_csi + 0x20);
+	if (cam->dphy)
+		writel(0x00000000U, cam->dphy + 0x00);
+	if (cam->mac_top)
+		writel(0x00000000U, cam->mac_top + 0x40);
+	if (cam->ccu && cam->ccu_booted)
+		writel(0x00000000U, cam->ccu + CCU_CTL_OFF + 0x20);
+	wmb();
+
+	mbox_clks(cam, n1x_ccu_clks, ARRAY_SIZE(n1x_ccu_clks), false, "CCU_CLKS OFF");
+	mbox_clks(cam, n1x_mclk0_clk, ARRAY_SIZE(n1x_mclk0_clk), false, "MCLK0 OFF");
+	mbox_clks(cam, n1x_clv0_clks, ARRAY_SIZE(n1x_clv0_clks), false, "CLV0_CLKS OFF");
+	mbox_clks(cam, n1x_seninf_clks, ARRAY_SIZE(n1x_seninf_clks), false, "SENINF_CLKS OFF");
+	mbox_clks(cam, n1x_cisp_clks, ARRAY_SIZE(n1x_cisp_clks), false, "CISP_CLKS OFF");
+
+	mbox_pd(cam, 5, false);
+	mbox_pd(cam, 2, false);
+	mbox_pd(cam, 0, false);
+
+	cam->ccu_booted = false;
+	cam->hw_inited = false;
 }
 
 static int n1x_hw_isp_power_on(struct n1x_cam_dev *cam)
 {
-	static const u32 csuba[] = { 0x0A04, 0x0A05, 0x0A09, 0x0A10, 0x0A11, 0x0A12, 0x0A13 };
-	static const u32 clra[]  = { 0x0E00, 0x0E01, 0x0E02, 0x0E03, 0x0E04 };
-	static const u32 clya[]  = { 0x1600, 0x1601, 0x1602 };
-	static const u32 clsa[]  = { 0x1200, 0x1201 };
 	int ret;
 
 	if (cam->hw_isp_powered)
@@ -9566,12 +9626,24 @@ static int n1x_hw_isp_power_on(struct n1x_cam_dev *cam)
 	ret = mbox_pd(cam, 3, true); /* CAM_SUBA */
 	if (ret)
 		return ret;
-	mbox_clks(cam, csuba, ARRAY_SIZE(csuba), true, "CSUBA");
-	mbox_clks(cam, clra, ARRAY_SIZE(clra), true, "CLRA");
-	mbox_clks(cam, clya, ARRAY_SIZE(clya), true, "CLYA");
-	mbox_clks(cam, clsa, ARRAY_SIZE(clsa), true, "CLSA");
+	mbox_clks(cam, n1x_csuba_clks, ARRAY_SIZE(n1x_csuba_clks), true, "CSUBA");
+	mbox_clks(cam, n1x_clra_clks, ARRAY_SIZE(n1x_clra_clks), true, "CLRA");
+	mbox_clks(cam, n1x_clya_clks, ARRAY_SIZE(n1x_clya_clks), true, "CLYA");
+	mbox_clks(cam, n1x_clsa_clks, ARRAY_SIZE(n1x_clsa_clks), true, "CLSA");
 	cam->hw_isp_powered = true;
 	return 0;
+}
+
+static void n1x_hw_isp_power_off(struct n1x_cam_dev *cam)
+{
+	if (!cam->hw_isp_powered)
+		return;
+	mbox_clks(cam, n1x_clsa_clks, ARRAY_SIZE(n1x_clsa_clks), false, "CLSA OFF");
+	mbox_clks(cam, n1x_clya_clks, ARRAY_SIZE(n1x_clya_clks), false, "CLYA OFF");
+	mbox_clks(cam, n1x_clra_clks, ARRAY_SIZE(n1x_clra_clks), false, "CLRA OFF");
+	mbox_clks(cam, n1x_csuba_clks, ARRAY_SIZE(n1x_csuba_clks), false, "CSUBA OFF");
+	mbox_pd(cam, 3, false); /* CAM_SUBA */
+	cam->hw_isp_powered = false;
 }
 
 static irqreturn_t n1x_raw_a_isr(int irq, void *data);
@@ -13227,8 +13299,10 @@ static int n1x_pipeline_start(struct n1x_cam_dev *cam)
 
 	/* 1. Start OV08X40 sensor */
 	ret = ov_init_sensor(cam);
-	if (ret)
+	if (ret) {
+		n1x_hw_power_off(cam);
 		return ret;
+	}
 
 	/* 2. Configure SENINF RXANA via CCU */
 	ccu_ipc_send(cam, 4, 0x00, iomem, sizeof(iomem));
@@ -13488,14 +13562,16 @@ static void n1x_pipeline_stop(struct n1x_cam_dev *cam)
 		n1x_imgsys_power_off(cam);
 	if (cam->use_hw_isp) {
 		n1x_hw_isp_stop(cam);
-	} else if (cam->sv_cent) {
+	} else if (cam->sv_cent && cam->hw_inited) {
 		writel(0x0U, cam->sv_cent + 0x0148); /* VFDATA_EN=0 */
 		writel(0x0U, cam->sv_cent + 0x0140); /* CMOS_EN=0 */
 		wmb();
 	}
-	if (cam->i2c_adap)
+	if (cam->i2c_adap && cam->hw_inited)
 		ov_write_reg(cam, 0x0100, 0x00); /* OV08X40 stream OFF */
-	pr_info(DRV_NAME ": pipeline stopped\n");
+	n1x_hw_isp_power_off(cam);
+	n1x_hw_power_off(cam);
+	pr_info(DRV_NAME ": pipeline stopped (Pass-1/CCU powered OFF)\n");
 }
 
 /* ==================== Fast ISP: RAW10 SGRBG10 -> YUYV + AE/AWB ==================== */
@@ -17331,12 +17407,8 @@ static int n1x_pm_notify(struct notifier_block *nb, unsigned long mode,
 			msleep(5);
 			cam->resume_stream = true;
 		}
-		if (cam->hw_isp_powered) {
-			mbox_pd(cam, 3, false);
-			cam->hw_isp_powered = false;
-		}
-		cam->hw_inited = false;
-		cam->ccu_booted = false;
+		n1x_hw_isp_power_off(cam);
+		n1x_hw_power_off(cam);
 		mutex_unlock(&cam->lock);
 		break;
 
@@ -18238,6 +18310,8 @@ static void __exit n1x_cam_exit(void)
 	v4l2_device_unregister(&cam->v4l2_dev);
 
 	n1x_imgsys_power_off(cam);
+	n1x_hw_isp_power_off(cam);
+	n1x_hw_power_off(cam);
 
 	if (cam->raw_irq > 0)
 		free_irq(cam->raw_irq, cam);
