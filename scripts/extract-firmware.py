@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """
-Extract the local mt8991 CCU0 firmware binary (n1x_ccu.bin) from the factory
-OS partition or an nvCCU.img container on NVIDIA N1X laptops.
+Extract or verify the local mt8991 CCU0 firmware binary (n1x_ccu.bin) from the
+factory OS partition or an nvCCU.img container on NVIDIA N1X laptops.
 
 Intended strictly for local hardware interoperability on the user's own
 licensed device (EU Directive 2009/24/EC Art. 5-6). Do not redistribute the
@@ -10,6 +10,7 @@ extracted vendor firmware binary.
 
 Usage:
     sudo ./scripts/extract-firmware.py --auto
+    sudo ./scripts/extract-firmware.py --check
     sudo ./scripts/extract-firmware.py /path/to/os-mount-or-nvCCU.img
 """
 
@@ -23,6 +24,42 @@ import sys
 import tempfile
 
 OUT_PATH = "/usr/lib/firmware/n1x_ccu.bin" if os.path.isdir("/usr/lib/firmware") else "/lib/firmware/n1x_ccu.bin"
+VERIFIED_SIZE = 87612
+VERIFIED_MD5 = "465d8ce24566b34e8506f66c9f577437"
+VERIFIED_SHA256 = "f55abf8c2861d1b1ebb4f2c4a14a690619fa6600af79e89aee3a790c00ca045e"
+
+
+def report_firmware(fw: bytes, fw_path: str, source: str | None = None) -> bool:
+    md5 = hashlib.md5(fw).hexdigest()
+    sha256 = hashlib.sha256(fw).hexdigest()
+    if source:
+        print(f"Source : {source}")
+    print(f"Firmware: {fw_path} ({len(fw)} bytes)")
+    print(f"MD5    : {md5}")
+    print(f"SHA256 : {sha256}")
+    if len(fw) == VERIFIED_SIZE and sha256 == VERIFIED_SHA256:
+        print("Status : OK (matches verified mt8991 ISP8 Pass-1/Pass-2 firmware)")
+        return True
+    print(
+        "Status : WARNING — checksum differs from verified mt8991 ISP8 firmware!\n"
+        f"         Expected: {VERIFIED_SIZE} bytes, md5={VERIFIED_MD5}, sha256={VERIFIED_SHA256}\n"
+        "         If HW ISP8 (hw_isp=Y) hits GCE0/TRAW timeouts, update Windows drivers\n"
+        "         on your factory partition and re-run 'sudo n1x-extract-camera-firmware --auto'."
+    )
+    return False
+
+
+def check_installed() -> None:
+    for cand in ("/usr/lib/firmware/n1x_ccu.bin", "/lib/firmware/n1x_ccu.bin"):
+        if os.path.isfile(cand):
+            with open(cand, "rb") as f:
+                fw = f.read()
+            report_firmware(fw, cand)
+            return
+    sys.exit(
+        "ERROR: /usr/lib/firmware/n1x_ccu.bin not found.\n"
+        "Run 'sudo n1x-extract-camera-firmware --auto' to extract it locally."
+    )
 
 
 def find_nvccu_in_dir(src: str) -> str | None:
@@ -64,10 +101,18 @@ def extract_from_img(img_path: str) -> None:
         out.write(fw)
     os.chmod(OUT_PATH, 0o644)
 
-    sha256 = hashlib.sha256(fw).hexdigest()
-    print(f"Source : {img_path}")
-    print(f"Output : {OUT_PATH} ({len(fw)} bytes, entry={name0})")
-    print(f"SHA256 : {sha256}")
+    report_firmware(fw, OUT_PATH, source=img_path)
+
+
+def mount_ntfs_ro(dev: str, tmpdir: str) -> bool:
+    for cmd in (
+        ["mount", "-o", "ro", dev, tmpdir],
+        ["mount", "-t", "ntfs3", "-o", "ro,force", dev, tmpdir],
+    ):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0:
+            return True
+    return False
 
 
 def auto_extract() -> None:
@@ -108,12 +153,7 @@ def auto_extract() -> None:
             continue
         dev = d["path"]
         with tempfile.TemporaryDirectory(prefix="n1x-win-ro-") as tmpdir:
-            m = subprocess.run(
-                ["mount", "-o", "ro", dev, tmpdir],
-                capture_output=True,
-                text=True,
-            )
-            if m.returncode != 0:
+            if not mount_ntfs_ro(dev, tmpdir):
                 continue
             try:
                 hit = find_nvccu_in_dir(tmpdir)
@@ -134,6 +174,10 @@ def main() -> None:
         print(__doc__.strip())
         sys.exit(0 if len(sys.argv) == 2 else 1)
 
+    if sys.argv[1] == "--check":
+        check_installed()
+        return
+
     if sys.argv[1] == "--auto":
         auto_extract()
         return
@@ -142,7 +186,7 @@ def main() -> None:
     if not hit:
         sys.exit(
             f"ERROR: Could not find nvCCU.img under {sys.argv[1]}.\n"
-            "Pass '--auto', a mounted OS partition root, or nvCCU.img."
+            "Pass '--auto', '--check', a mounted OS partition root, or nvCCU.img."
         )
     extract_from_img(hit)
 

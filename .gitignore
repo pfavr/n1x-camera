@@ -35,3 +35,8 @@ debian/n1x-camera-dkms.substvars
 *.buildinfo
 *.changes
 
+# Arch / Omarchy package build artifacts
+arch/pkg/
+arch/src/
+*.pkg.tar.*
+

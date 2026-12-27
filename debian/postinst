@@ -2,7 +2,7 @@
 set -e
 
 PKG="n1x-camera"
-VER="1.1.0"
+VER="1.1.1"
 
 if [ "$1" = "configure" ]; then
     dkms add -m "$PKG" -v "$VER" 2>/dev/null || true
@@ -27,6 +27,8 @@ if [ "$1" = "configure" ]; then
         echo "NOTE: /lib/firmware/n1x_ccu.bin was not found."
         echo "Run 'sudo n1x-extract-camera-firmware --auto' to extract local CCU firmware."
         echo ""
+    else
+        /usr/sbin/n1x-extract-camera-firmware --check || true
     fi
 fi
 

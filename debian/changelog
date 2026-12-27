@@ -1,3 +1,15 @@
+n1x-camera-dkms (1.1.1-1) unstable; urgency=medium
+
+  * Resolve the OV08X40 I2C adapter dynamically via ACPI client device
+    i2c-NVDA2810:00 instead of assuming i2c-0, fixing systems (such as Omarchy /
+    Arch Linux) where early nvidia.ko initramfs probing claims i2c-0..13 before
+    i2c-mt65xx probes NVDA0200:00.
+  * Log and verify n1x_ccu.bin SHA256/MD5 checksums in both n1x_cam.c and
+    n1x-extract-camera-firmware (--check), add dirty-NTFS read-only mount
+    fallback, and add Arch Linux / Omarchy DKMS packaging (arch/PKGBUILD).
+
+ -- Peter Favrholdt <linux@how.dk>  Sun, 27 Dec 2026 15:05:00 +0100
+
 n1x-camera-dkms (1.1.0-3) unstable; urgency=medium
 
   * Set canonical MODULE_AUTHOR and explicit GPL-2.0-only copyright header in

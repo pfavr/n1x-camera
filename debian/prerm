@@ -2,7 +2,7 @@
 set -e
 
 PKG="n1x-camera"
-VER="1.1.0"
+VER="1.1.1"
 
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ] || [ "$1" = "deconfigure" ]; then
     dkms remove -m "$PKG" -v "$VER" --all 2>/dev/null || true

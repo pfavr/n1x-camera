@@ -32,6 +32,7 @@
 #include <linux/gpio/driver.h>
 #include <linux/gpio/consumer.h>
 #include <linux/suspend.h>
+#include <crypto/sha2.h>
 #include <linux/videodev2.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-ioctl.h>
@@ -756,6 +757,7 @@ struct n1x_cam_dev {
 	bool resume_stream;
 	bool hw_inited;
 	bool ccu_booted;
+	bool fw_logged;
 	bool streaming;
 };
 
@@ -8592,6 +8594,13 @@ static int ccu_ipc_send(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id, const 
 	return 0;
 }
 
+static const u8 n1x_ccu_verified_sha256[SHA256_DIGEST_SIZE] = {
+	0xf5, 0x5a, 0xbf, 0x8c, 0x28, 0x61, 0xd1, 0xb1,
+	0xeb, 0xb4, 0xf2, 0xc4, 0xa1, 0x4a, 0x69, 0x06,
+	0x19, 0xfa, 0x66, 0x00, 0xaf, 0x79, 0xe8, 0x9a,
+	0xee, 0x3a, 0x79, 0x0c, 0x00, 0xca, 0x04, 0x5e,
+};
+
 static int boot_ccu(struct n1x_cam_dev *cam)
 {
 	const struct firmware *fw = NULL;
@@ -8610,6 +8619,24 @@ static int boot_ccu(struct n1x_cam_dev *cam)
 	if (ret) {
 		pr_err(DRV_NAME ": request_firmware(n1x_ccu.bin) failed: %d\n", ret);
 		return ret;
+	}
+	if (fw->size <= 4 || fw->size - 4 > SZ_256K) {
+		pr_err(DRV_NAME ": invalid n1x_ccu.bin size (%zu bytes)\n", fw->size);
+		release_firmware(fw);
+		return -EINVAL;
+	}
+	if (!cam->fw_logged) {
+		u8 fw_sha[SHA256_DIGEST_SIZE];
+
+		sha256(fw->data, fw->size, fw_sha);
+		if (!memcmp(fw_sha, n1x_ccu_verified_sha256, SHA256_DIGEST_SIZE))
+			pr_info(DRV_NAME ": n1x_ccu.bin (%zu bytes, sha256=%*phN, verified)\n",
+				fw->size, SHA256_DIGEST_SIZE, fw_sha);
+		else
+			pr_warn(DRV_NAME ": n1x_ccu.bin (%zu bytes, sha256=%*phN) differs from verified firmware (%*phN)\n",
+				fw->size, SHA256_DIGEST_SIZE, fw_sha,
+				SHA256_DIGEST_SIZE, n1x_ccu_verified_sha256);
+		cam->fw_logged = true;
 	}
 
 	fw_id = *(const u32 *)fw->data;
@@ -9515,6 +9542,25 @@ static const u32 n1x_clra_clks[] = { 0x0E00, 0x0E01, 0x0E02, 0x0E03, 0x0E04 };
 static const u32 n1x_clya_clks[] = { 0x1600, 0x1601, 0x1602 };
 static const u32 n1x_clsa_clks[] = { 0x1200, 0x1201 };
 
+static struct i2c_adapter *n1x_get_ov08x40_adapter(void)
+{
+	struct i2c_adapter *adap = NULL;
+	struct i2c_client *client;
+	struct device *dev;
+
+	dev = bus_find_device_by_name(&i2c_bus_type, NULL, "i2c-NVDA2810:00");
+	if (dev) {
+		client = i2c_verify_client(dev);
+		if (client && client->adapter)
+			adap = i2c_get_adapter(client->adapter->nr);
+		put_device(dev);
+		return adap;
+	}
+	if (acpi_dev_present("NVDA2810", NULL, -1))
+		return NULL;
+	return i2c_get_adapter(OV08X40_I2C_BUS);
+}
+
 static int n1x_hw_power_and_init(struct n1x_cam_dev *cam)
 {
 	struct arm_smccc_res res;
@@ -9524,11 +9570,13 @@ static int n1x_hw_power_and_init(struct n1x_cam_dev *cam)
 		return 0;
 
 	if (!cam->i2c_adap) {
-		cam->i2c_adap = i2c_get_adapter(OV08X40_I2C_BUS);
+		cam->i2c_adap = n1x_get_ov08x40_adapter();
 		if (!cam->i2c_adap) {
-			pr_err(DRV_NAME ": i2c-%d adapter not available\n", OV08X40_I2C_BUS);
+			pr_err(DRV_NAME ": OV08X40 I2C adapter not available\n");
 			return -ENODEV;
 		}
+		pr_info(DRV_NAME ": OV08X40 bound to i2c-%d (%s)\n",
+			cam->i2c_adap->nr, cam->i2c_adap->name);
 	}
 
 	/* 1. Power domains & clocks */
@@ -17992,7 +18040,10 @@ static int __init n1x_cam_init(void)
 	cam->rot_dev->coherent_dma_mask = DMA_BIT_MASK(32);
 	dma_set_mask_and_coherent(cam->ccu_dev, DMA_BIT_MASK(32));
 
-	cam->i2c_adap = i2c_get_adapter(OV08X40_I2C_BUS);
+	cam->i2c_adap = n1x_get_ov08x40_adapter();
+	if (cam->i2c_adap)
+		pr_info(DRV_NAME ": OV08X40 bound to i2c-%d (%s)\n",
+			cam->i2c_adap->nr, cam->i2c_adap->name);
 
 	/* Map MMIO regions */
 	cam->mbox       = ioremap(MBOX0_PHYS, 0x1000);

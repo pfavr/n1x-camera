@@ -1,0 +1,38 @@
+_cleanup_legacy_modules() {
+    # Remove any legacy manual 'make install' or ad-hoc dkms copies so
+    # pacman's 70-dkms-install.hook cleanly owns updates/dkms/n1x_cam.ko*
+    if command -v dkms >/dev/null 2>&1; then
+        dkms status -m n1x_cam 2>/dev/null | awk -F'[,:/ ]+' 'NF>=2 {print $1"/"$2}' | sort -u | while read -r modver; do
+            [ -n "$modver" ] && dkms remove "$modver" --all >/dev/null 2>&1 || true
+        done
+    fi
+    for kdir in /usr/lib/modules/*; do
+        [ -d "$kdir" ] || continue
+        rm -f "$kdir"/extra/n1x_cam.ko* "$kdir"/updates/n1x_cam.ko*
+    done
+}
+
+_check_or_extract_firmware() {
+    echo "==> Checking mt8991 CCU0 camera firmware (/usr/lib/firmware/n1x_ccu.bin)..."
+    if [ ! -f /usr/lib/firmware/n1x_ccu.bin ]; then
+        echo "==> Firmware not found; attempting read-only extraction from factory partition..."
+        /usr/bin/n1x-extract-camera-firmware --auto || true
+    fi
+    if [ -f /usr/lib/firmware/n1x_ccu.bin ]; then
+        /usr/bin/n1x-extract-camera-firmware --check || true
+    else
+        echo "==> NOTE: Run 'sudo n1x-extract-camera-firmware --auto' to extract local CCU firmware."
+    fi
+    echo "==> Once pacman's DKMS hook finishes, reload the driver with:"
+    echo "    sudo modprobe -r n1x_cam 2>/dev/null; sudo modprobe n1x_cam"
+}
+
+post_install() {
+    _cleanup_legacy_modules
+    _check_or_extract_firmware
+}
+
+post_upgrade() {
+    _cleanup_legacy_modules
+    _check_or_extract_firmware
+}
