@@ -286,6 +286,10 @@ static bool hw_isp = true;
 module_param(hw_isp, bool, 0644);
 MODULE_PARM_DESC(hw_isp, "Use ISP8 hardware pipeline RAW_A->RMS_A->YUV_A (1=hw, 0=sw CAMSV0)");
 
+static bool p2_diag_dump;
+module_param(p2_diag_dump, bool, 0644);
+MODULE_PARM_DESC(p2_diag_dump, "Dump one-shot Pass-2 IMGSYS/CCU0 diagnostic registers on next batch (default=0)");
+
 static bool p1_10b_en = true;
 module_param(p1_10b_en, bool, 0644);
 MODULE_PARM_DESC(p1_10b_en, "Use 10-bit packed U02A (0x21/0x23) on Pass-1 YUVO_R3 -> Pass-2 (default=1)");
@@ -578,10 +582,16 @@ struct n1x_cam_dev {
 	void __iomem *img_vcore;
 	void __iomem *imgsys_cg;
 	struct device *imgsys_dev;
+	struct device *isp3_dev;
+	struct device *mae_dev;
 	struct device *gce_dev;
 	struct platform_device *gce_smmu_pdev;
 	struct iommu_domain *imgsys_domain;
 	struct iommu_domain *gce_domain;
+	bool isp3_attached;
+	bool mae_attached;
+	bool p2_diag_dumped;
+	u32 ccu_p2_ack[2];
 	int gce_irq;
 	atomic_t gce_irq_cnt;
 	u32 gce_last_irq_status;
@@ -1049,7 +1059,125 @@ static const u32 imgsys_clks_231f[58] = {
 };
 
 static int ccu_ipc_send(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id, const void *data, u32 len);
+static int ccu_ipc_send_ack(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id,
+			    const void *data, u32 len, u32 *ack_out);
 static int boot_ccu(struct n1x_cam_dev *cam);
+
+static inline void n1x_dcache_clean_range(const void *p, size_t len)
+{
+	size_t off;
+
+	if (!p || !len)
+		return;
+	for (off = 0; off < len; off += 64)
+		asm volatile("dc cvac, %0" :: "r"((const u8 *)p + off) : "memory");
+}
+
+static u64 n1x_buf_phys(const void *p)
+{
+	if (!p)
+		return 0ULL;
+	if (is_vmalloc_addr(p)) {
+		struct page *pg = vmalloc_to_page(p);
+
+		return pg ? page_to_phys(pg) : 0ULL;
+	}
+	return (u64)virt_to_phys((void *)p);
+}
+
+static void n1x_imgsys_pre_ungate_cg(struct n1x_cam_dev *cam)
+{
+	void __iomem *wpe_io;
+
+	/*
+	 * Ungate all IMGSYS sub-block clock gates before CCU0's IMGSYS(1,0xf)
+	 * (initimgsysAidSid) writes Non-Secure AID/SID (0x33333333) across
+	 * DIP, TRAW/LTRAW, PQDIP, WPE/OMC, and ME/HWMM.
+	 */
+	if (cam->imgsys_cg)
+		writel(0xffffffffU, cam->imgsys_cg + 0x0008);
+	if (cam->imgsys_main) {
+		writel(0xffffffffU, cam->imgsys_main + 0x0008);
+		writel(0xffffffffU, cam->imgsys_main + 0x0058);
+	}
+	if (cam->img_vcore) {
+		writel(0xffffffffU, cam->img_vcore + 0x10008);
+		writel(0xffffffffU, cam->img_vcore + 0x40008);
+	}
+	if (cam->dip_nr1)
+		writel(0xffffffffU, cam->dip_nr1 + 0x0008);
+	if (cam->dip_nr2) {
+		writel(0xffffffffU, cam->dip_nr2 + 0x0008);
+		writel(0xffffffffU, cam->dip_nr2 + 0x40008);
+	}
+	if (cam->pqdip_a) {
+		writel(0xffffffffU, cam->pqdip_a + 0x0008);
+		writel(0xffffffffU, cam->pqdip_a + 0x20008);
+		writel(0xffffffffU, cam->pqdip_a + 0x4001c);
+	}
+	wpe_io = ioremap(0x34200000UL, 0x1000);
+	if (wpe_io) {
+		writel(0xffffffffU, wpe_io + 0x001c);
+		iounmap(wpe_io);
+	}
+	wpe_io = ioremap(0x34600000UL, 0x50000);
+	if (wpe_io) {
+		writel(0xffffffffU, wpe_io + 0x0008);
+		writel(0xffffffffU, wpe_io + 0x001c);
+		writel(0xffffffffU, wpe_io + 0x20008);
+		writel(0xffffffffU, wpe_io + 0x4001c);
+		iounmap(wpe_io);
+	}
+	wmb();
+	udelay(10);
+}
+
+static noinline void n1x_dump_p2_diag(struct n1x_cam_dev *cam)
+{
+	void __iomem *pqb;
+
+	if (!cam || cam->p2_diag_dumped)
+		return;
+	cam->p2_diag_dumped = true;
+
+	pr_err(DRV_NAME ": P2 diag CG/PA: main=(%08x,%08x) dl4c=%08x vcore_cg=%08x ccu_ack=(0x%x,0x%x) isp3=%d mae=%d cq_pa=(traw=0x%llx/%s,dip=0x%llx/%s,wpe=0x%llx/%s)\n",
+	       cam->imgsys_main ? readl(cam->imgsys_main + 0x0000) : 0U,
+	       cam->imgsys_main ? readl(cam->imgsys_main + 0x0050) : 0U,
+	       cam->imgsys_main ? readl(cam->imgsys_main + 0x004c) : 0U,
+	       cam->imgsys_cg   ? readl(cam->imgsys_cg + 0x0000)   : 0U,
+	       cam->ccu_p2_ack[0], cam->ccu_p2_ack[1],
+	       cam->isp3_attached, cam->mae_attached,
+	       n1x_buf_phys(cam->traw_cq_cpu), is_vmalloc_addr(cam->traw_cq_cpu) ? "vm" : "dma32",
+	       n1x_buf_phys(cam->dip_cq_cpu),  is_vmalloc_addr(cam->dip_cq_cpu)  ? "vm" : "dma32",
+	       n1x_buf_phys(cam->wpe_cq_cpu),  is_vmalloc_addr(cam->wpe_cq_cpu)  ? "vm" : "dma32");
+
+	if (cam->img_vcore) {
+		pr_err(DRV_NAME ": P2 diag TRAW: en=%08x int=(%08x,%08x,%08x) cq=(%08x,%08x,%08x,%08x) aid=(%08x,%08x)\n",
+		       readl(cam->img_vcore + 0x0000),
+		       readl(cam->img_vcore + 0x00c0),
+		       readl(cam->img_vcore + 0x00e4),
+		       readl(cam->img_vcore + 0x0154),
+		       readl(cam->img_vcore + 0x0408),
+		       readl(cam->img_vcore + 0x040c),
+		       readl(cam->img_vcore + 0x0410),
+		       readl(cam->img_vcore + 0x0414),
+		       readl(cam->img_vcore + 0x4020),
+		       readl(cam->img_vcore + 0x4060));
+	}
+	pqb = cam->pqdip_a ? (cam->pqdip_a + 0x10000) : NULL;
+	if (cam->dip_top) {
+		pr_err(DRV_NAME ": P2 diag DIP/PQB: dip_en=%08x cq=(%08x,%08x,%08x,%08x) dip_aid=(%08x,%08x) pqb_aid=(%08x,%08x)\n",
+		       readl(cam->dip_top + 0x0000),
+		       readl(cam->dip_top + 0x0308),
+		       readl(cam->dip_top + 0x030c),
+		       readl(cam->dip_top + 0x0310),
+		       readl(cam->dip_top + 0x0314),
+		       readl(cam->dip_top + 0x1020),
+		       readl(cam->dip_top + 0x1050),
+		       pqb ? readl(pqb + 0x1020) : 0U,
+		       pqb ? readl(pqb + 0x1028) : 0U);
+	}
+}
 
 static int n1x_imgsys_power_on(struct n1x_cam_dev *cam)
 {
@@ -1100,14 +1228,19 @@ static int n1x_imgsys_power_on(struct n1x_cam_dev *cam)
 		return ret;
 	}
 	dret = mbox_set_dvfs(cam->mbox1, 1U, mhz, "IMGSYS DVFS");
+	n1x_imgsys_pre_ungate_cg(cam);
 	/* Boot CCU0 if needed and run IMGSYS init (feat=1, msg=0xf) + GCE init (feat=1, msg=0xd) */
+	cam->ccu_p2_ack[0] = 0xffffffffU;
+	cam->ccu_p2_ack[1] = 0xffffffffU;
 	ret = boot_ccu(cam);
 	if (!ret) {
-		int r1 = ccu_ipc_send(cam, 1, 0x0f, NULL, 0);
-		int r2 = ccu_ipc_send(cam, 1, 0x0d, NULL, 0);
-		pr_info(DRV_NAME ": CCU0 Pass-2 init: IMGSYS(1,0xf)=%d GCE(1,0xd)=%d\n", r1, r2);
+		int r1 = ccu_ipc_send_ack(cam, 1, 0x0f, NULL, 0, &cam->ccu_p2_ack[0]);
+		int r2 = ccu_ipc_send_ack(cam, 1, 0x0d, NULL, 0, &cam->ccu_p2_ack[1]);
+		pr_info(DRV_NAME ": CCU0 Pass-2 init: IMGSYS(1,0xf)=%d(ack=0x%x) GCE(1,0xd)=%d(ack=0x%x)\n",
+			r1, cam->ccu_p2_ack[0], r2, cam->ccu_p2_ack[1]);
 	}
 	cam->imgsys_powered = true;
+	cam->p2_diag_dumped = false;
 	cam->wpe_inited = false;
 	cam->omc_lite_inited = false;
 	cam->wpe_eis_inited = false;
@@ -1188,8 +1321,11 @@ static int n1x_gce_start_cmds(struct n1x_cam_dev *cam, const u64 *cmds, u32 ncmd
 	thrd = cam->gce0 + 0x100; /* GCE0 thread 0 */
 	if (cmds && cmds != cam->gce_cmd_cpu)
 		memcpy(cam->gce_cmd_cpu, cmds, ncmds * sizeof(u64));
-	for (i = 0; i < ncmds * sizeof(u64); i += 64)
-		asm volatile("dc cvac, %0" :: "r"((u8 *)cam->gce_cmd_cpu + i) : "memory");
+	n1x_dcache_clean_range(cam->gce_cmd_cpu, ncmds * sizeof(u64));
+	n1x_dcache_clean_range(cam->traw_cq_cpu, IMGSYS_TRAW_CQ_SIZE);
+	n1x_dcache_clean_range(cam->dip_cq_cpu, IMGSYS_CQ_SIZE);
+	n1x_dcache_clean_range(cam->me_cq_cpu, IMGSYS_ME_CQ_SIZE);
+	n1x_dcache_clean_range(cam->wpe_cq_cpu, IMGSYS_WPE_CQ_SIZE);
 	dsb(sy);
 
 	curr_pa = cam->gce_domain ? GCE_CMD_IOVA : cam->gce_cmd_pa;
@@ -1247,6 +1383,9 @@ static noinline int n1x_gce_wait_cmds(struct n1x_cam_dev *cam, const u64 *cmds, 
 		       atomic_read(&cam->gce_irq_cnt), cam->gce_last_irq_status,
 		       readl(cam->gce0 + 0x3014), cur, cidx, (u64)cval,
 		       readl(thrd + 0x24), readl(thrd + 0x0c));
+		n1x_dump_p2_diag(cam);
+	} else if (unlikely(READ_ONCE(p2_diag_dump)) && !cam->p2_diag_dumped) {
+		n1x_dump_p2_diag(cam);
 	}
 	writel(0U, thrd + 0x04);
 	return rem ? 0 : -ETIMEDOUT;
@@ -8559,7 +8698,8 @@ static int rot_send(struct n1x_cam_dev *cam, u8 cmd, u8 subcmd, const u32 *paylo
 	return 0;
 }
 
-static int ccu_ipc_send(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id, const void *data, u32 len)
+static int ccu_ipc_send_ack(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id,
+			    const void *data, u32 len, u32 *ack_out)
 {
 	void __iomem *hdr = cam->ccu + CCU_IPC_HDR;
 	void __iomem *buf = cam->ccu + CCU_IPC_BUF;
@@ -8587,11 +8727,18 @@ static int ccu_ipc_send(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id, const 
 			break;
 		udelay(100);
 	}
+	if (ack_out)
+		*ack_out = ack;
 	if (ack == 0x66669999U) {
 		pr_err(DRV_NAME ": CCU IPC feat=%u msg=0x%x timeout\n", feat_id, msg_id);
 		return -ETIMEDOUT;
 	}
 	return 0;
+}
+
+static int ccu_ipc_send(struct n1x_cam_dev *cam, u32 feat_id, u32 msg_id, const void *data, u32 len)
+{
+	return ccu_ipc_send_ack(cam, feat_id, msg_id, data, len, NULL);
 }
 
 static const u8 n1x_ccu_verified_sha256[SHA256_DIGEST_SIZE] = {
@@ -17490,6 +17637,23 @@ static int n1x_pm_notify(struct notifier_block *nb, unsigned long mode,
 
 /* ==================== SMMU v3 Raw & LSC Buffer Mapping ==================== */
 
+static void *n1x_alloc_cq_buf(size_t size)
+{
+	void *p = alloc_pages_exact(size, GFP_KERNEL | GFP_DMA32 | __GFP_NOWARN | __GFP_ZERO);
+
+	return p ? p : vzalloc(size);
+}
+
+static void n1x_free_cq_buf(void *p, size_t size)
+{
+	if (!p)
+		return;
+	if (is_vmalloc_addr(p))
+		vfree(p);
+	else
+		free_pages_exact(p, size);
+}
+
 static int n1x_map_vmalloc_iova(struct iommu_domain *dom, unsigned long iova,
 				void *vaddr, size_t size, int prot)
 {
@@ -17497,7 +17661,9 @@ static int n1x_map_vmalloc_iova(struct iommu_domain *dom, unsigned long iova,
 	int ret;
 
 	for (off = 0; off < size; off += PAGE_SIZE) {
-		struct page *pg = vmalloc_to_page(vaddr + off);
+		struct page *pg = is_vmalloc_addr(vaddr) ?
+				  vmalloc_to_page(vaddr + off) :
+				  virt_to_page(vaddr + off);
 		if (!pg) {
 			ret = -EFAULT;
 			goto err_unmap;
@@ -17666,7 +17832,7 @@ static int n1x_alloc_raw_bufs(struct n1x_cam_dev *cam)
 	if (cam->imgsys_domain) {
 		int p2_prot = IOMMU_READ | IOMMU_WRITE | IOMMU_CACHE;
 
-		cam->dip_cq_cpu = vmalloc(IMGSYS_CQ_SIZE);
+		cam->dip_cq_cpu = n1x_alloc_cq_buf(IMGSYS_CQ_SIZE);
 		cam->gce_cmd2_cpu = vmalloc(GCE_CMD_SIZE);
 		cam->p2_out_cpu[0] = vmalloc(IMGSYS_OUT_SIZE);
 		cam->p2_out_cpu[1] = vmalloc(IMGSYS_OUT_SIZE);
@@ -17703,7 +17869,7 @@ static int n1x_alloc_raw_bufs(struct n1x_cam_dev *cam)
 				IMGSYS_OUT0_IOVA, IMGSYS_OUT1_IOVA,
 				IMGSYS_TNRW0_IOVA, IMGSYS_TNRW1_IOVA);
 			/* Allocate and map Pass-2 TRAW + TNCS + Pyramid + ME buffers */
-			cam->traw_cq_cpu  = vmalloc(IMGSYS_TRAW_CQ_SIZE);
+			cam->traw_cq_cpu  = n1x_alloc_cq_buf(IMGSYS_TRAW_CQ_SIZE);
 			cam->tncs_cpu     = vmalloc(IMGSYS_TNCS_SIZE);
 			cam->pyr_f1_cpu   = vmalloc(IMGSYS_PYR_F1_SIZE);
 			cam->pyr_f2_cpu   = vmalloc(IMGSYS_PYR_F2_SIZE);
@@ -17740,7 +17906,7 @@ static int n1x_alloc_raw_bufs(struct n1x_cam_dev *cam)
 					IMGSYS_TRAW_CQ_IOVA, IMGSYS_TNCS_IOVA,
 					IMGSYS_PYR_F1_IOVA, IMGSYS_PYR_F3_IOVA,
 					IMGSYS_ME_L0_0_IOVA, IMGSYS_ME_L1_1_IOVA);
-				cam->me_cq_cpu   = vmalloc(IMGSYS_ME_CQ_SIZE);
+				cam->me_cq_cpu   = n1x_alloc_cq_buf(IMGSYS_ME_CQ_SIZE);
 				cam->me_work_cpu = vmalloc(IMGSYS_ME_WORK_SIZE);
 				if (cam->me_cq_cpu && cam->me_work_cpu &&
 				    n1x_map_vmalloc_iova(cam->imgsys_domain, IMGSYS_ME_CQ_IOVA,
@@ -17781,7 +17947,7 @@ static int n1x_alloc_raw_bufs(struct n1x_cam_dev *cam)
 						cam->mcnr_mapped = true;
 						pr_info(DRV_NAME ": mapped Pass-2 4-scale MCNR SMMU (F1..F3 0x%lx..0x%lx, AUX 10MB per-scale TNRW)\n",
 							IMGSYS_F1_OUT0_IOVA, IMGSYS_F3_OUT1_IOVA);
-						cam->wpe_cq_cpu  = vmalloc(IMGSYS_WPE_CQ_SIZE);
+						cam->wpe_cq_cpu  = n1x_alloc_cq_buf(IMGSYS_WPE_CQ_SIZE);
 						cam->wpe_out_cpu = vmalloc(IMGSYS_WPE_OUT_SIZE);
 						if (cam->wpe_cq_cpu && cam->wpe_out_cpu &&
 						    n1x_map_vmalloc_iova(cam->imgsys_domain, IMGSYS_WPE_CQ_IOVA,
@@ -17837,7 +18003,7 @@ static void n1x_free_raw_bufs(struct n1x_cam_dev *cam)
 		cam->wpe_mapped = false;
 	}
 	if (cam->wpe_out_cpu) { vfree(cam->wpe_out_cpu); cam->wpe_out_cpu = NULL; }
-	if (cam->wpe_cq_cpu)  { vfree(cam->wpe_cq_cpu);  cam->wpe_cq_cpu = NULL; }
+	if (cam->wpe_cq_cpu)  { n1x_free_cq_buf(cam->wpe_cq_cpu, IMGSYS_WPE_CQ_SIZE); cam->wpe_cq_cpu = NULL; }
 	if (cam->imgsys_domain && cam->mcnr_mapped) {
 		iommu_unmap(cam->imgsys_domain, IMGSYS_MCNR_AUX_IOVA, IMGSYS_MCNR_AUX_SIZE);
 		iommu_unmap(cam->imgsys_domain, IMGSYS_F3_OUT1_IOVA, IMGSYS_F3_OUT_SIZE);
@@ -17862,7 +18028,7 @@ static void n1x_free_raw_bufs(struct n1x_cam_dev *cam)
 		cam->me_mapped = false;
 	}
 	if (cam->me_work_cpu) { vfree(cam->me_work_cpu); cam->me_work_cpu = NULL; }
-	if (cam->me_cq_cpu)   { vfree(cam->me_cq_cpu);   cam->me_cq_cpu = NULL; }
+	if (cam->me_cq_cpu)   { n1x_free_cq_buf(cam->me_cq_cpu, IMGSYS_ME_CQ_SIZE); cam->me_cq_cpu = NULL; }
 
 	if (cam->imgsys_domain && cam->traw_mapped) {
 		iommu_unmap(cam->imgsys_domain, IMGSYS_ME_L1_1_IOVA, IMGSYS_ME_L1_SIZE);
@@ -17884,7 +18050,7 @@ static void n1x_free_raw_bufs(struct n1x_cam_dev *cam)
 	if (cam->pyr_f2_cpu)   { vfree(cam->pyr_f2_cpu);   cam->pyr_f2_cpu = NULL; }
 	if (cam->pyr_f1_cpu)   { vfree(cam->pyr_f1_cpu);   cam->pyr_f1_cpu = NULL; }
 	if (cam->tncs_cpu)     { vfree(cam->tncs_cpu);     cam->tncs_cpu = NULL; }
-	if (cam->traw_cq_cpu)  { vfree(cam->traw_cq_cpu);  cam->traw_cq_cpu = NULL; }
+	if (cam->traw_cq_cpu)  { n1x_free_cq_buf(cam->traw_cq_cpu, IMGSYS_TRAW_CQ_SIZE); cam->traw_cq_cpu = NULL; }
 
 	if (cam->imgsys_domain && cam->imgsys_mapped) {
 		iommu_unmap(cam->imgsys_domain, IMGSYS_TNRW1_IOVA, IMGSYS_TNRWI_SIZE);
@@ -17903,7 +18069,7 @@ static void n1x_free_raw_bufs(struct n1x_cam_dev *cam)
 	if (cam->p2_out_cpu[1]) { vfree(cam->p2_out_cpu[1]); cam->p2_out_cpu[1] = NULL; }
 	if (cam->p2_out_cpu[0]) { vfree(cam->p2_out_cpu[0]); cam->p2_out_cpu[0] = NULL; }
 	if (cam->gce_cmd2_cpu) { vfree(cam->gce_cmd2_cpu); cam->gce_cmd2_cpu = NULL; }
-	if (cam->dip_cq_cpu) { vfree(cam->dip_cq_cpu); cam->dip_cq_cpu = NULL; }
+	if (cam->dip_cq_cpu) { n1x_free_cq_buf(cam->dip_cq_cpu, IMGSYS_CQ_SIZE); cam->dip_cq_cpu = NULL; }
 
 	if (cam->isp_domain) {
 		if (cam->flk_avail) {
@@ -18028,6 +18194,8 @@ static int __init n1x_cam_init(void)
 	cam->rot_dev = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA8600:00");
 	cam->isp_dev = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA2801:00");
 	cam->imgsys_dev = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA2802:00");
+	cam->isp3_dev   = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA2803:00");
+	cam->mae_dev    = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA2830:00");
 	cam->gce_dev = bus_find_device_by_name(&platform_bus_type, NULL, "NVDA2840:00");
 	if (!cam->ccu_dev || !cam->rot_dev || !cam->isp_dev) {
 		pr_err(DRV_NAME ": NVDA2808/NVDA8600/NVDA2801 not found\n");
@@ -18068,9 +18236,9 @@ static int __init n1x_cam_init(void)
 	cam->imgsys_main = ioremap(IMGSYS_MAIN_P, 0x4000);
 	cam->dip_top     = ioremap(DIP_TOP_PHYS, 0x10000);
 	cam->dip_nr1     = ioremap(DIP_NR1_PHYS, 0x20000);
-	cam->dip_nr2     = ioremap(DIP_NR2_PHYS, 0x40000);
-	cam->pqdip_a     = ioremap(PQDIP_A_PHYS, 0x20000);
-	cam->img_vcore   = ioremap(IMG_VCORE_PHYS, 0x10000);
+	cam->dip_nr2     = ioremap(DIP_NR2_PHYS, 0x50000);
+	cam->pqdip_a     = ioremap(PQDIP_A_PHYS, 0x50000);
+	cam->img_vcore   = ioremap(IMG_VCORE_PHYS, 0x50000);
 	cam->imgsys_cg   = ioremap(IMGSYS_CG_PHYS, 0x10000);
 	if (!cam->mbox || !cam->rot || !cam->ccu || !cam->dphy || !cam->mac_top ||
 	    !cam->mac_csi || !cam->outmux0 || !cam->outmux0_in || !cam->outmux6 ||
@@ -18102,7 +18270,21 @@ static int __init n1x_cam_init(void)
 			iommu_domain_free(cam->imgsys_domain);
 			cam->imgsys_domain = NULL;
 		} else {
-			pr_info(DRV_NAME ": NVDA2802:00 (Pass-2 IMGSYS) IOMMU domain attached\n");
+			/*
+			 * DSDT ISP2 (_DEP: GCE0, ISP3, CCU0) pairs NVDA2802:00 (SID=0x81)
+			 * with NVDA2803:00 (ISP3, SID=0x91 = 0x81|0x10) and NVDA2830:00
+			 * (MAE0, SID=0x82) on arm-smmu-v3.3.auto. Attach them to the same
+			 * Pass-2 paging domain so alternate AID/SID transactions never hit
+			 * the kernel's default Passthrough identity domain.
+			 */
+			if (cam->isp3_dev &&
+			    iommu_attach_device(cam->imgsys_domain, cam->isp3_dev) == 0)
+				cam->isp3_attached = true;
+			if (cam->mae_dev &&
+			    iommu_attach_device(cam->imgsys_domain, cam->mae_dev) == 0)
+				cam->mae_attached = true;
+			pr_info(DRV_NAME ": NVDA2802:00 (Pass-2 IMGSYS) IOMMU domain attached (ISP3=%d MAE0=%d)\n",
+				cam->isp3_attached, cam->mae_attached);
 		}
 	}
 	if (cam->gce_dev) {
@@ -18298,6 +18480,10 @@ err_bufs:
 	if (cam->gce_smmu_pdev)
 		platform_device_unregister(cam->gce_smmu_pdev);
 	if (cam->imgsys_domain) {
+		if (cam->mae_attached && cam->mae_dev)
+			iommu_detach_device(cam->imgsys_domain, cam->mae_dev);
+		if (cam->isp3_attached && cam->isp3_dev)
+			iommu_detach_device(cam->imgsys_domain, cam->isp3_dev);
 		iommu_detach_device(cam->imgsys_domain, cam->imgsys_dev);
 		iommu_domain_free(cam->imgsys_domain);
 	}
@@ -18334,6 +18520,8 @@ err_iounmap:
 	if (cam->i2c_adap)
 		i2c_put_adapter(cam->i2c_adap);
 	if (cam->gce_dev) put_device(cam->gce_dev);
+	if (cam->mae_dev) put_device(cam->mae_dev);
+	if (cam->isp3_dev) put_device(cam->isp3_dev);
 	if (cam->imgsys_dev) put_device(cam->imgsys_dev);
 	if (cam->isp_dev) put_device(cam->isp_dev);
 	if (cam->rot_dev) put_device(cam->rot_dev);
@@ -18381,6 +18569,10 @@ static void __exit n1x_cam_exit(void)
 	if (cam->gce_smmu_pdev)
 		platform_device_unregister(cam->gce_smmu_pdev);
 	if (cam->imgsys_domain) {
+		if (cam->mae_attached && cam->mae_dev)
+			iommu_detach_device(cam->imgsys_domain, cam->mae_dev);
+		if (cam->isp3_attached && cam->isp3_dev)
+			iommu_detach_device(cam->imgsys_domain, cam->isp3_dev);
 		iommu_detach_device(cam->imgsys_domain, cam->imgsys_dev);
 		iommu_domain_free(cam->imgsys_domain);
 	}
@@ -18419,6 +18611,10 @@ static void __exit n1x_cam_exit(void)
 		i2c_put_adapter(cam->i2c_adap);
 	if (cam->gce_dev)
 		put_device(cam->gce_dev);
+	if (cam->mae_dev)
+		put_device(cam->mae_dev);
+	if (cam->isp3_dev)
+		put_device(cam->isp3_dev);
 	if (cam->imgsys_dev)
 		put_device(cam->imgsys_dev);
 	if (cam->isp_dev)

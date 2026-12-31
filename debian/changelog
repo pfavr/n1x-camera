@@ -1,3 +1,15 @@
+n1x-camera-dkms (1.1.2-1) unstable; urgency=medium
+
+  * Attach companion Pass-2 IMGSYS StreamIDs NVDA2803:00 (ISP3, SID=0x91) and
+    NVDA2830:00 (MAE0, SID=0x82) to the Pass-2 IOMMU paging domain so alternate
+    AID/SID transactions never hit the kernel's default Passthrough domain.
+  * Ungate IMGSYS sub-block clock gates before CCU0 IMGSYS(1,0xf)
+    (initimgsysAidSid), allocate Pass-2 CQ descriptor buffers in DMA32 with
+    explicit D-cache cleaning before GCE0 submission, and add one-shot Pass-2
+    timeout register and CCU0 log diagnostics.
+
+ -- Peter Favrholdt <linux@how.dk>  Wed, 31 Dec 2026 15:15:00 +0100
+
 n1x-camera-dkms (1.1.1-1) unstable; urgency=medium
 
   * Resolve the OV08X40 I2C adapter dynamically via ACPI client device

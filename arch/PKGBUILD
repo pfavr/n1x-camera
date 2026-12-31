@@ -1,6 +1,6 @@
 # Maintainer: Peter Favrholdt <linux@how.dk>
 pkgname=n1x-camera-dkms
-pkgver=1.1.1
+pkgver=1.1.2
 pkgrel=1
 pkgdesc="NVIDIA N1X / MediaTek mt8991 ISP8 V4L2 camera driver (DKMS)"
 arch=('any')
